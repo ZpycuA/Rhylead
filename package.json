@@ -1,0 +1,22 @@
+{
+  "name": "rhylead",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Rhylead — a code-driven MIDI, mixing and music synthesis studio. Rhythm and Rhymes Held in Our Own Hands.",
+  "license": "MIT",
+  "bin": {
+    "rhylead": "bin/rhylead.js"
+  },
+  "scripts": {
+    "start": "node tools/serve.js",
+    "headless": "node bin/rhylead.js",
+    "standalone": "node tools/build-standalone.js",
+    "test": "node tests/run.js",
+    "test:fast": "node tests/core.test.js && node tests/compiler.test.js && node tests/midi.test.js",
+    "test:audio": "node tests/audio.test.js",
+    "test:headless": "node tests/headless.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
