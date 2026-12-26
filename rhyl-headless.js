@@ -725,7 +725,11 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Karplus-Strong pluck: noise burst into a damped feedback delay line
+  // Pluck: modal string (decaying sine partials + short filtered pick noise)
+  //
+  // A modal voice is deterministic and pitched; it has no feedback-delay loop
+  // whose high modes could turn browser cycle latency into a squeal. Decays are
+  // per-partial, so high harmonics die faster than the fundamental.
   // ---------------------------------------------------------------------------
 
   function createPluckVoice(track, item, sampleRate, noise) {
@@ -734,80 +738,123 @@
     const f0 = Math.max(25, midiFrequency(ev.midi));
     const vel = clamp(finiteOr(ev.vel, 0.8), 0, 1);
     const vGain = velocityGain(vel);
-    const brightness = clamp(numOr(p.brightness, 0.72), 0.05, 1);
-    const decaySeconds = Math.max(0.2, numOr(p.decay, 1.9));
-    const release = Math.max(0.03, numOr(p.release, 0.38));
-    const excitation = clamp(numOr(p.excitation, 0.85), 0.01, 2);
+    const level = Math.max(0.00001, numOr(p.level, 0.45) * vGain);
+    const brightness = clamp(numOr(p.brightness, 0.65), 0.05, 1);
+    const decaySeconds = Math.max(0.2, numOr(p.decay, 1.6));
+    const release = Math.max(0.03, numOr(p.release, 0.35));
+    const inharmonicity = clamp(numOr(p.inharmonicity, 0.00018), 0, 0.005);
+    const maxPartials = clamp(Math.floor(numOr(p.partials, 8)), 1, 16);
+    const damp = clamp(numOr(p.damp, 0.35), 0, 2);
+    const attack = Math.max(0.001, numOr(p.attack, 0.003));
+    const nyquist = sampleRate * 0.45;
+    const bright = clamp(brightness * (0.82 + 0.28 * vel), 0.05, 1);
     const gateSec = Math.max(0.01, item.durSec);
     const gateS = Math.round(gateSec * sampleRate);
-    const stopSamples = Math.max(gateS + 1, Math.ceil((gateSec + release * 1.25 + 0.15) * sampleRate));
+    const stopSamples = Math.max(gateS + 1, Math.ceil((gateSec + release * 1.25 + 0.1) * sampleRate));
     const gateMul = Math.exp(-1 / ((release / 4) * sampleRate));
-    const feedback = clamp(Math.exp(-6.9 / (Math.max(0.2, decaySeconds) * f0)), 0.35, 0.9985);
-    const targetDelay = sampleRate / f0;
-    const fcStart = clamp(500 + brightness * 6200 + vel * 1300, 250, 13000);
-    const fcTarget = clamp(260 + brightness * 2800, 150, 6000);
-    const fcTau = Math.max(0.08, decaySeconds * 0.35);
-    const lineLength = Math.max(8, Math.ceil(targetDelay) + 8);
-    const line = new Float64Array(lineLength);
-    let writeIndex = 0;
-    let lpState = 0;
-    // Excitation envelope: linear attack to excitation over 1.5 ms, then
-    // exponential ramp to 0.0001 by 14 ms.
-    const exciteAttackS = Math.max(1, Math.round(0.0015 * sampleRate));
-    const exciteTotalS = Math.max(exciteAttackS + 1, Math.round(0.014 * sampleRate));
-    const exciteInc = (excitation - 0.0001) / exciteAttackS;
-    const exciteMul = Math.pow(0.0001 / excitation, 1 / (exciteTotalS - exciteAttackS));
-    let exciteValue = 0.0001;
-    let exciteIndex = 0;
-    const preFilter = new Biquad();
-    preFilter.set('highpass', 70 + (ev.midi - 40) * 3, 0.5, sampleRate);
-    const noiseOffsetIndex = noiseOffset(item.seed, 9, noise.length);
+    const attackS = Math.max(1, Math.round(attack * sampleRate));
+    const baseTau = Math.max(0.01, decaySeconds / 6.9);
+
+    const partials = [];
+    let weightSum = 0;
+    for (let n = 1; n <= maxPartials; n++) {
+      const freq = f0 * n * Math.sqrt(1 + inharmonicity * n * n);
+      if (freq >= nyquist) break;
+      const weight = Math.pow(1 / n, 1.0 + (1 - bright) * 0.6) * Math.pow(bright, (n - 1) * 0.65);
+      if (weight < 0.0008) continue;
+      partials.push({ freq: freq, n: n, weight: weight });
+      weightSum += weight;
+    }
+    if (!partials.length) {
+      partials.push({ freq: Math.min(f0, nyquist), n: 1, weight: 1 });
+      weightSum = 1;
+    }
+
+    const partCount = partials.length;
+    const phases = new Float64Array(partCount);
+    const incs = new Float64Array(partCount);
+    const amps = new Float64Array(partCount);
+    const decayMuls = new Float64Array(partCount);
+    const envs = new Float64Array(partCount);
+    const envStarted = new Uint8Array(partCount);
+    for (let i = 0; i < partCount; i++) {
+      const part = partials[i];
+      incs[i] = part.freq / sampleRate;
+      amps[i] = level * (part.weight / weightSum);
+      envs[i] = 1;
+      const tau = Math.max(0.01, baseTau / (1 + damp * (part.n - 1)));
+      decayMuls[i] = Math.exp(-1 / (tau * sampleRate));
+    }
+
+    // A short pick transient (filtered white noise) that bypasses the note gate.
+    let pickActive = false;
+    let pickSamples = 0;
+    let pickFilter = null;
+    let pickInc = 0;
+    let pickPeak = 0;
+    let pickMul = 1;
+    let pickValue = 0.00001;
+    let pickIndex = 0;
+    let pickOffset = 0;
+    const pickAmount = clamp(numOr(p.excitation, 0.22), 0, 1);
+    if (pickAmount > 0.001) {
+      const pickAmp = level * pickAmount * 0.28;
+      if (pickAmp > 0.00001) {
+        pickActive = true;
+        pickFilter = new Biquad();
+        pickFilter.set('highpass', clamp(700 + bright * 2400 + (ev.midi - 48) * 18, 400, 7000), 0.7, sampleRate);
+        pickPeak = pickAmp;
+        pickSamples = Math.max(1, Math.ceil(0.06 * sampleRate));
+        pickInc = (pickPeak - 0.00001) / Math.max(1, Math.round(0.0015 * sampleRate));
+        pickMul = Math.pow(0.00001 / pickPeak, 1 / Math.max(1, Math.round(0.035 * sampleRate)));
+        pickOffset = noiseOffset(item.seed, 7, noise.length);
+      }
+    }
+
     let gateEnv = 1;
+    let gate = 1;
     let pos = 0;
 
-    function render(outIndex, count, outL, outR) {
-      // Update the loop damping at block rate, compensating its phase delay so
-      // the fundamental stays in tune as the tail mellows.
-      const tStart = pos / sampleRate;
-      let fc;
-      if (tStart < 0.01) fc = fcStart;
-      else fc = fcTarget + (fcStart - fcTarget) * Math.exp(-(tStart - 0.01) / fcTau);
-      const c = 1 - Math.exp(-TWO_PI * fc / sampleRate);
-      const loopDelay = Math.max(1, targetDelay - (1 - c) / Math.max(1e-4, c));
-      for (let k = 0; k < count; k++) {
+    function render(outIndex, blockCount, outL, outR) {
+      for (let k = 0; k < blockCount; k++) {
         const gi = pos + k;
-        let readPos = writeIndex - loopDelay;
-        while (readPos < 0) readPos += lineLength;
-        const i0 = Math.floor(readPos) % lineLength;
-        const i1 = (i0 + 1) % lineLength;
-        const frac = readPos - Math.floor(readPos);
-        const delayed = line[i0] + (line[i1] - line[i0]) * frac;
-        lpState += c * (delayed - lpState);
-        let excite = 0;
-        if (exciteIndex < exciteTotalS) {
-          if (exciteIndex < exciteAttackS) {
-            exciteValue += exciteInc;
-            if (exciteIndex + 1 >= exciteAttackS) exciteValue = excitation;
+        let sum = 0;
+        for (let i = 0; i < partCount; i++) {
+          let amp;
+          if (gi < attackS) {
+            amp = amps[i] * (gi + 1) / attackS;
           } else {
-            exciteValue *= exciteMul;
+            if (!envStarted[i]) envStarted[i] = 1;
+            envs[i] *= decayMuls[i];
+            amp = 0.00001 + (amps[i] - 0.00001) * envs[i];
           }
-          const nIdx = (noiseOffsetIndex + exciteIndex) % noise.length;
-          const filtered = preFilter.process(noise.white[nIdx]);
-          excite = filtered * exciteValue;
-          exciteIndex++;
+          sum += sin01(phases[i]) * amp;
+          let next = phases[i] + incs[i];
+          if (next >= 1) next -= Math.floor(next);
+          phases[i] = next;
         }
-        line[writeIndex] = excite + feedback * lpState;
-        writeIndex = (writeIndex + 1) % lineLength;
         if (gi >= gateS) {
           gateEnv *= gateMul;
+          gate = 0.0001 + (1 - 0.0001) * gateEnv;
         }
-        const gate = gi >= gateS ? 0.0001 + (1 - 0.0001) * gateEnv : 1;
-        const out = lpState * gate * (numOr(p.level, 0.45) * vGain * 0.48);
-        const o = outIndex + k;
-        outL[o] += out;
-        outR[o] += out;
+        let value = sum * gate;
+        if (pickActive && gi < pickSamples) {
+          const idx = (pickOffset + gi) % noise.length;
+          const filtered = pickFilter.process(noise.white[idx]);
+          const pickAttackS = Math.max(1, Math.round(0.0015 * sampleRate));
+          if (pickIndex < pickAttackS) {
+            pickValue += pickInc;
+            if (pickIndex + 1 >= pickAttackS) pickValue = pickPeak;
+          } else {
+            pickValue *= pickMul;
+          }
+          pickIndex++;
+          value += filtered * Math.max(0.00001, pickValue);
+        }
+        outL[outIndex + k] += value;
+        outR[outIndex + k] += value;
       }
-      pos += count;
+      pos += blockCount;
     }
     return { render: render, lengthSamples: stopSamples };
   }

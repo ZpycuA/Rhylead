@@ -42,7 +42,7 @@ node tools/build-standalone.js
 | 模块 | 能力 |
 |---|---|
 | 代码 → 乐谱 | 完整的 JavaScript DSL：`project`、`track`、`.note`、`.add`、`.hit`、`.chord`、`.steps`、`.ambient`、`.automate`，以及 `scale`、`voicing`、`bb`、`bars`、`sec`、确定性随机等 |
-| 实时合成 | 15 个乐器/轨道引擎；无采样；钢琴为加法合成，电钢/钟/马林巴/卡林巴为 FM，风琴为拉杆加法，Pad/Strings/Choir/Brass/Bass/Lead 为减法合成，拨弦为 Karplus-Strong 式反馈延迟 |
+| 实时合成 | 15 个乐器/轨道引擎；无采样；钢琴为加法合成，电钢/钟/马林巴/卡林巴为 FM，风琴为拉杆加法，Pad/Strings/Choir/Brass/Bass/Lead 为减法合成，拨弦为模态加法拨弦 |
 | 节奏与打击乐 | 10 件合成鼓：kick、snare、closed/open hat、clap、tom、rim、shaker、cowbell、crash |
 | 环境音 | 8 种可叠加天气/空间层：rain、wind、ocean、vinyl、stream、fire、room、riser |
 | 混音台 | 每轨 gain、pan、reverb send、delay send、drive、Mute/Solo，主音量、主电平表、通道检查和代码值重置 |
@@ -70,7 +70,7 @@ node tools/build-standalone.js
 | `marimba` | Marimba | 短衰减 FM 木琴 |
 | `kalimba` | Kalimba | 短衰减、带金属感的 FM 拇指琴 |
 | `organ` | Organ | 8 个 drawbars 的加法风琴，带 chorus 与键击 click |
-| `pluck` | Pluck / Guitar | Karplus-Strong 式反馈延迟线 + 低通/激励控制 |
+| `pluck` | Pluck / Guitar | 模态加法拨弦：衰减正弦分音、轻微非谐和与短促滤波噪声拨片瞬态 |
 | `pad` | Warm Pad | 多振荡器失谐减法合成，慢起音、滤波包络、sub/noise |
 | `strings` | Strings | 锯齿合奏，较慢的起音与开阔立体声 |
 | `choir` | Choir | 多振荡器 + 3 个共振峰滤波器的元音合唱 |
@@ -265,7 +265,7 @@ npm run test:audio
 npm run test:headless
 ```
 
-测试覆盖：乐理与和弦/音阶、编译器与 DSL、全部内置 demo、MIDI 编码/解析/代码生成往返、Web Audio 引擎的全部乐器/鼓/环境层与 WAV 编码、浏览器端 headless API、以及用假 DOM 启动工作室的解析、编译、恢复和交互烟雾测试。Node 端渲染器有独立测试（见 `HEADLESS.md`）。
+测试覆盖：乐理与和弦/音阶、编译器与 DSL、全部内置 demo、MIDI 编码/解析/代码生成往返、Web Audio 引擎的全部乐器/鼓/环境层与 WAV 编码、浏览器端 headless API、`pluck` 的音高/纯净度回归（并确保不再为每个拨弦音符创建反馈 DelayNode）、以及用假 DOM 启动工作室的解析、编译、恢复和交互烟雾测试。Node 端渲染器有独立测试（见 `HEADLESS.md`）。
 
 `tests/run.js` 会为每个测试组启动独立进程，并移除继承的 `--jitless` 标记，因此在默认 `NODE_OPTIONS=--jitless` 的平板环境里仍然可用。Node 端 headless 的完整测试耗时由渲染次数和主机负载决定，详见 `HEADLESS.md`。
 

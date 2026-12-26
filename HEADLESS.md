@@ -559,13 +559,13 @@ approximations and known differences.
   Partials are capped at 16; partials above 0.46 × sampleRate are skipped like
   the browser's Nyquist limit. The release gate is an exponential approximation
   of the scheduled `setTargetAtTime`.
-- **Pluck:** Karplus-Strong delay line excited by a high-passed noise burst. The
-  loop contains a one-pole low-pass whose coefficient follows the browser's
-  initial/target brightness trajectory. Its group delay is compensated in the
-  read position so the fundamental stays close to pitch; very high notes can
-  drift because minimum loop delay and compensation limits apply. The output is
-  the low-passed loop signal, gated by the release envelope. The character is
-  resonant plucked-string noise, not the browser's exact feedback-delay graph.
+- **Pluck:** a modal/additive plucked string. Decaying sine partials at
+  `n * f0 * sqrt(1 + inharmonicity*n^2)` with brightness-weighted amplitudes,
+  per-partial exponential decays (higher partials damp faster), a short linear
+  attack, and a release gate around the note. A brief high-passed white-noise
+  pick transient is added outside the gate at a low level. There is no feedback
+  delay loop, so browser cycle latency or noise buildup cannot turn this voice
+  into a squeal. Partials are capped at 16 (default 8).
 - **Subtractive (`pad`, `strings`, `choir`, `brass`, `bass`, `lead`):**
   band-limited saw/square via PolyBLEP, naive triangle/sine, mono compatible
   center behavior when no panner is used, unison detune and stereo spread,

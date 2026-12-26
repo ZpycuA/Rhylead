@@ -165,7 +165,7 @@ tones.forEach((note, i) => keys.note(note, i * 0.5, 0.45, 0.6));</code></pre></d
     <tr><td><code>bass</code></td><td>Bass</td><td>锯齿/正弦低频，带滤波包络。</td></tr>
     <tr><td><code>lead</code></td><td>Synth Lead</td><td>主音、琶音与合成器 solo。</td></tr>
     <tr><td><code>brass</code></td><td>Brass</td><td>黄铜感的铜管合奏。</td></tr>
-    <tr><td><code>pluck</code></td><td>Pluck / Guitar</td><td>反馈延迟线（Karplus-Strong 式）拨弦与吉他。</td></tr>
+    <tr><td><code>pluck</code></td><td>Pluck / Guitar</td><td>模态加法拨弦（多分音、非谐和、快速衰减）与短促拨片噪声。</td></tr>
     <tr><td><code>bell</code></td><td>Bell</td><td>FM 钟声与玻璃质感。</td></tr>
     <tr><td><code>marimba</code></td><td>Marimba</td><td>短促 FM 木琴。</td></tr>
     <tr><td><code>kalimba</code></td><td>Kalimba</td><td>拇指琴式 FM 短音。</td></tr>

@@ -3,8 +3,9 @@
  *
  * Every instrument is synthesized from native Web Audio primitives. No samples
  * are downloaded: piano strings are additive, FM instruments use real phase
- * modulation, plucks use a feedback delay (Karplus-Strong style), and every
- * drum and atmosphere is generated from oscillators, filters and noise.
+ * modulation, plucks use decaying modal sine partials with a short pick
+ * transient, and every drum and atmosphere is generated from oscillators,
+ * filters and noise.
  */
 (function (root, factory) {
   const Core = root.RhylCore || (typeof require === 'function' ? require('./rhyl-core.js') : null);
@@ -38,7 +39,8 @@
       sustain: 0.01, release: 0.55, detune: 0, layers: 1, spread: 0, level: 0.46
     },
     pluck: {
-      level: 0.45, brightness: 0.72, decay: 1.9, release: 0.38, excitation: 0.85, lowpass: 0.6
+      level: 0.45, brightness: 0.65, decay: 1.6, release: 0.35, excitation: 0.22,
+      partials: 8, inharmonicity: 0.00018, damp: 0.35, attack: 0.003
     },
     pad: {
       wave: 'sawtooth', attack: 1.6, decay: 1.6, sustain: 0.78, release: 2.4, cutoff: 850,
@@ -461,7 +463,13 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Pluck: excitement noise + damped feedback delay line
+  // Pluck: a clean modal string (decaying sine partials + a short pick noise)
+  //
+  // The previous version put white noise into a Web Audio feedback-delay cycle.
+  // That was unstable/piercing on a number of devices: browser feedback cycles
+  // have implementation-specific latency and the noise excitation could excite
+  // a dense set of high modes. A modal pluck is deterministic, pitched and has
+  // no feedback path at all; the pick remains as a short filtered noise burst.
   // ---------------------------------------------------------------------------
 
   function playPluck(graph, track, ev, when, durSec) {
@@ -471,53 +479,69 @@
     const f0 = Math.max(25, Core.midiToFreq(ev.midi));
     const vel = clamp(Number(ev.vel) || 0, 0, 1);
     const vGain = velocityGain(vel);
-    const brightness = clamp(num(p.brightness, 0.72), 0.05, 1);
-    const decaySeconds = Math.max(0.2, num(p.decay, 1.9));
-    const release = Math.max(0.03, num(p.release, 0.38));
-
-    const feedback = ctx.createGain();
-    const delay = ctx.createDelay(1.2);
-    delay.delayTime.setValueAtTime(clamp(1 / f0, 0.0002, 1.1), when);
-    const damping = ctx.createBiquadFilter();
-    damping.type = 'lowpass';
-    damping.Q.setValueAtTime(0.5, when);
-    damping.frequency.setValueAtTime(clamp(500 + brightness * 6200 + vel * 1300, 250, 13000), when);
-    damping.frequency.setTargetAtTime(clamp(260 + brightness * 2800, 150, 6000), when + 0.01, Math.max(0.08, decaySeconds * 0.35));
-
-    const gate = ctx.createGain();
-    gate.connect(destinationFor(graph, track));
-    gate.gain.setValueAtTime(1, when);
+    const level = Math.max(0.00001, num(p.level, 0.45) * vGain);
+    const brightness = clamp(num(p.brightness, 0.65), 0.05, 1);
+    const decaySeconds = Math.max(0.2, num(p.decay, 1.6));
+    const release = Math.max(0.03, num(p.release, 0.35));
+    const inharmonicity = clamp(num(p.inharmonicity, 0.00018), 0, 0.005);
+    const maxPartials = clamp(Math.floor(num(p.partials, 8)), 1, 16);
+    const damp = clamp(num(p.damp, 0.35), 0, 2);
+    const attack = Math.max(0.001, num(p.attack, 0.003));
     const gateTime = when + Math.max(0.01, durSec);
-    gate.gain.setTargetAtTime(0.0001, gateTime, release / 4);
-    const stopAt = gateTime + release * 1.25 + 0.15;
+    const stopAt = gateTime + release * 1.25 + 0.1;
+    const nyquist = res.sampleRate * 0.45;
+    const bright = clamp(brightness * (0.82 + 0.28 * vel), 0.05, 1);
 
-    delay.connect(damping);
-    damping.connect(feedback);
-    feedback.connect(delay);
-    damping.connect(gate);
-
-    // Feedback is chosen so the characteristic T60 is roughly independent of pitch.
-    const fbValue = clamp(Math.exp(-6.9 / (Math.max(0.2, decaySeconds) * f0)), 0.35, 0.9985);
-    feedback.gain.setValueAtTime(fbValue, when);
-    feedback.gain.setValueAtTime(0.0001, stopAt);
-
-    const noise = makeNoiseSource(res, 'white', when, false);
-    const excite = ctx.createGain();
-    const amp = clamp(num(p.excitation, 0.85), 0.01, 2);
-    excite.gain.setValueAtTime(0.00001, when);
-    excite.gain.linearRampToValueAtTime(amp, when + 0.0015);
-    excite.gain.exponentialRampToValueAtTime(0.00001, when + 0.014);
-    const pre = ctx.createBiquadFilter();
-    pre.type = 'highpass';
-    pre.frequency.setValueAtTime(70 + (ev.midi - 40) * 3, when);
-    pre.Q.setValueAtTime(0.5, when);
-    noise.source.connect(pre).connect(excite).connect(delay);
+    const partials = [];
+    let weightSum = 0;
+    for (let n = 1; n <= maxPartials; n++) {
+      const freq = f0 * n * Math.sqrt(1 + inharmonicity * n * n);
+      if (freq >= nyquist) break;
+      const weight = Math.pow(1 / n, 1.0 + (1 - bright) * 0.6) * Math.pow(bright, (n - 1) * 0.65);
+      if (weight < 0.0008) continue;
+      partials.push({ freq: freq, weight: weight, n: n });
+      weightSum += weight;
+    }
+    if (!partials.length) {
+      partials.push({ freq: Math.min(f0, nyquist), weight: 1, n: 1 });
+      weightSum = 1;
+    }
 
     const out = ctx.createGain();
-    out.gain.setValueAtTime(p.level * vGain * 0.48, when);
-    gate.connect(out).connect(destinationFor(graph, track));
+    out.gain.setValueAtTime(1, when);
+    out.gain.setTargetAtTime(0.0001, gateTime, release / 4);
+    out.connect(destinationFor(graph, track));
 
-    addSource(graph, noise.source, when, when + 0.05);
+    partials.forEach(function (part) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(part.freq, when);
+      const g = ctx.createGain();
+      const amp = level * (part.weight / weightSum);
+      const tau = Math.max(0.01, decaySeconds / 6.9 / (1 + damp * (part.n - 1)));
+      g.gain.setValueAtTime(0, when);
+      g.gain.linearRampToValueAtTime(Math.max(0.00001, amp), when + attack);
+      g.gain.setTargetAtTime(0.00001, when + attack, tau);
+      osc.connect(g).connect(out);
+      addSource(graph, osc, when, stopAt);
+    });
+
+    // Pick/plectrum transient, kept deliberately short and low in level.
+    const pickAmount = clamp(num(p.excitation, 0.22), 0, 1);
+    if (pickAmount > 0.001) {
+      const noise = makeNoiseSource(res, 'white', when, false);
+      const pickFilter = ctx.createBiquadFilter();
+      pickFilter.type = 'highpass';
+      pickFilter.frequency.setValueAtTime(clamp(700 + bright * 2400 + (ev.midi - 48) * 18, 400, 7000), when);
+      pickFilter.Q.setValueAtTime(0.7, when);
+      const pickGain = ctx.createGain();
+      const pickAmp = Math.max(0.00001, level * pickAmount * 0.28);
+      pickGain.gain.setValueAtTime(0.00001, when);
+      pickGain.gain.linearRampToValueAtTime(pickAmp, when + 0.0015);
+      pickGain.gain.exponentialRampToValueAtTime(0.00001, when + 0.035);
+      noise.source.connect(pickFilter).connect(pickGain).connect(destinationFor(graph, track));
+      addSource(graph, noise.source, when, when + 0.06);
+    }
   }
 
   // ---------------------------------------------------------------------------

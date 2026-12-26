@@ -17,6 +17,7 @@ const runs = [
   { file: 'midi.test.js' },
   { file: 'audio.test.js' },
   { file: 'headless-browser.test.js' },
+  { file: 'pluck.test.js' },
   { file: 'dom-boot.test.js' },
   { file: 'dom-boot.test.js', env: { RHYLEAD_SAVED_TEST: '1' }, label: 'dom restore (saved)' },
   { file: 'dom-boot.test.js', env: { RHYLEAD_SAVED_TEST: 'invalid' }, label: 'dom restore (broken draft)' },
